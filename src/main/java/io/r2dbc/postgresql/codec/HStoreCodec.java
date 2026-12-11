@@ -22,6 +22,7 @@ import io.netty.util.ByteProcessor;
 import io.r2dbc.postgresql.client.EncodedParameter;
 import io.r2dbc.postgresql.message.Format;
 import io.r2dbc.postgresql.util.Assert;
+import io.r2dbc.postgresql.util.ByteBufUtils;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Mono;
 
@@ -189,8 +190,8 @@ final class HStoreCodec implements Codec<Map>, CodecMetadata {
         Assert.requireNonNull(value, "value must not be null");
         Map<?, ?> map = (Map<?, ?>) value;
 
-        return new EncodedParameter(FORMAT_BINARY, dataType, Mono.fromSupplier(() -> {
-            ByteBuf buffer = this.byteBufAllocator.buffer(4 + 10 * map.size());
+        return new EncodedParameter(FORMAT_BINARY, dataType, Mono.fromSupplier(() -> ByteBufUtils.encode(() -> this.byteBufAllocator.buffer(4 + 10 * map.size()),
+            buffer -> {
             buffer.writeInt(map.size());
 
             for (Map.Entry<?, ?> entry : map.entrySet()) {
@@ -208,8 +209,7 @@ final class HStoreCodec implements Codec<Map>, CodecMetadata {
                     buffer.writeBytes(bytes);
                 }
             }
-            return buffer;
-        }));
+            })));
     }
 
     @Override

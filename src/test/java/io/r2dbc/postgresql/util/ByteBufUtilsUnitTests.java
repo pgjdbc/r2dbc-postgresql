@@ -17,9 +17,9 @@
 package io.r2dbc.postgresql.util;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
-
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -28,11 +28,27 @@ import java.nio.ByteBuffer;
 import static io.r2dbc.postgresql.util.TestByteBufAllocator.TEST;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link ByteBufUtils}.
  */
 final class ByteBufUtilsUnitTests {
+
+    @Test
+    void shouldReleaseBufferWhenWriterFails() {
+        ByteBuf buffer = TEST.buffer();
+        ByteBufAllocator allocator = mock(ByteBufAllocator.class);
+        when(allocator.buffer()).thenReturn(buffer);
+        IllegalArgumentException failure = new IllegalArgumentException();
+
+        assertThatIllegalArgumentException().isThrownBy(() -> ByteBufUtils.encode(allocator, out -> {
+            throw failure;
+        })).isSameAs(failure);
+
+        assertThat(buffer.refCnt()).isZero();
+    }
 
     @Test
     void shouldCopyByteBuffer() {

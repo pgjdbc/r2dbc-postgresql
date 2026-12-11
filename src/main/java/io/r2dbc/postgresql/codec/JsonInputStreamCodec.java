@@ -19,7 +19,6 @@ package io.r2dbc.postgresql.codec;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.ByteBufInputStream;
-import io.netty.buffer.Unpooled;
 import io.r2dbc.postgresql.client.EncodedParameter;
 import io.r2dbc.postgresql.message.Format;
 import io.r2dbc.postgresql.util.Assert;
@@ -59,19 +58,28 @@ final class JsonInputStreamCodec extends AbstractJsonCodec<InputStream> {
 
     static ByteBuf doEncode(InputStream value, ByteBufAllocator alloc) {
 
-        try (InputStream in = value) {
+        ByteBuf json = null;
+        boolean success = false;
+        try {
+            try (InputStream in = value) {
+                json = alloc.buffer();
+                json.writeByte(1);
 
-            ByteBuf json = alloc.buffer();
-
-            byte[] buffer = new byte[4096];
-            int bytesRead;
-            while ((bytesRead = in.read(buffer)) != -1) {
-                json.writeBytes(buffer, 0, bytesRead);
+                byte[] buffer = new byte[4096];
+                int bytesRead;
+                while ((bytesRead = in.read(buffer)) != -1) {
+                    json.writeBytes(buffer, 0, bytesRead);
+                }
             }
 
-            return Unpooled.wrappedBuffer(Unpooled.wrappedBuffer(new byte[]{1}), json);
+            success = true;
+            return json;
         } catch (IOException e) {
             throw new R2dbcNonTransientResourceException("Cannot write InputStream", e);
+        } finally {
+            if (!success && json != null) {
+                json.release();
+            }
         }
     }
 

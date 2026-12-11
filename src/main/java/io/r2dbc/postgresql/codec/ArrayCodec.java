@@ -21,6 +21,7 @@ import io.netty.buffer.ByteBufAllocator;
 import io.r2dbc.postgresql.client.EncodedParameter;
 import io.r2dbc.postgresql.message.Format;
 import io.r2dbc.postgresql.util.Assert;
+import io.r2dbc.postgresql.util.ByteBufUtils;
 
 import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
@@ -196,11 +197,7 @@ class ArrayCodec<T> extends AbstractCodec<Object[]> {
     EncodedParameter doEncode(Object[] value, PostgresTypeIdentifier dataType) {
         Assert.requireNonNull(value, "value must not be null");
 
-        return encodeArray(() -> {
-            ByteBuf byteBuf = this.byteBufAllocator.buffer();
-            encodeAsText(byteBuf, value, this.delegate::encodeToText);
-            return byteBuf;
-        }, dataType);
+        return encodeArray(() -> ByteBufUtils.encode(this.byteBufAllocator, buffer -> encodeAsText(buffer, value, this.delegate::encodeToText)), dataType);
     }
 
     @Override

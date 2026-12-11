@@ -26,6 +26,8 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static io.netty.util.CharsetUtil.UTF_8;
 
@@ -52,6 +54,7 @@ public final class ByteBufUtils {
 
     /**
      * Encode a {@link CharSequence} into a {@link ByteBuf}.
+     * <p>This method releases the buffer on error to avoid memory leaks from here.
      *
      * @param byteBufAllocator the {@link ByteBufAllocator} to use to create a buffer
      * @param s                the {@link CharSequence} to encode
@@ -62,9 +65,41 @@ public final class ByteBufUtils {
         Assert.requireNonNull(byteBufAllocator, "byteBufAllocator must not be null");
         Assert.requireNonNull(s, "s must not be null");
 
-        ByteBuf byteBuf = byteBufAllocator.buffer();
-        byteBuf.writeCharSequence(s, UTF_8);
-        return byteBuf;
+        return encode(byteBufAllocator, buffer -> buffer.writeCharSequence(s, UTF_8));
+    }
+
+    /**
+     * Allocate a new {@link ByteBuf} and apply the encoding {@code writer}.
+     * <p>This method releases the buffer on error to avoid memory leaks from here.
+     *
+     * @param allocator the {@link ByteBufAllocator} to use to create a buffer
+     * @param writer    the {@link Consumer writer} that writes its content to the newly allocated buffer
+     * @return the {@link ByteBuf} with the {@link Consumer writer} applied
+     * @throws NullPointerException if {@code allocator} or {@code writer} is {@code null}
+     * @since 1.1.4
+     */
+    public static ByteBuf encode(ByteBufAllocator allocator, Consumer<? super ByteBuf> writer) {
+        return encode(allocator::buffer, writer);
+    }
+
+    /**
+     * Obtain a buffer and release it if the writer fails.
+     *
+     * @param bufferSupplier supplies a newly allocated buffer
+     * @param writer         writes the encoded content
+     * @return the encoded buffer
+     * @throws NullPointerException if either argument is {@code null}
+     * @since 1.1.4
+     */
+    public static ByteBuf encode(Supplier<? extends ByteBuf> bufferSupplier, Consumer<? super ByteBuf> writer) {
+        ByteBuf buffer = bufferSupplier.get();
+        try {
+            writer.accept(buffer);
+            return buffer;
+        } catch (Throwable failure) {
+            buffer.release();
+            throw failure;
+        }
     }
 
     /**

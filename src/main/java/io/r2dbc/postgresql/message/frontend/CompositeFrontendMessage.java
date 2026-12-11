@@ -18,6 +18,7 @@ package io.r2dbc.postgresql.message.frontend;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.r2dbc.postgresql.util.ByteBufUtils;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 
@@ -48,13 +49,7 @@ public final class CompositeFrontendMessage implements FrontendMessage, Frontend
 
     @Override
     public Publisher<ByteBuf> encode(ByteBufAllocator byteBufAllocator) {
-        return Mono.fromSupplier(() -> {
-
-            ByteBuf buffer = byteBufAllocator.buffer();
-            encode(buffer);
-
-            return buffer;
-        });
+        return Mono.fromSupplier(() -> ByteBufUtils.encode(byteBufAllocator, this::encode));
     }
 
     @Override

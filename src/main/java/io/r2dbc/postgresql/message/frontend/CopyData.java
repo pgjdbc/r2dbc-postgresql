@@ -20,6 +20,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.util.AbstractReferenceCounted;
 import io.r2dbc.postgresql.util.Assert;
+import io.r2dbc.postgresql.util.ByteBufUtils;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 
@@ -54,16 +55,14 @@ public final class CopyData extends AbstractReferenceCounted implements Frontend
     public Publisher<ByteBuf> encode(ByteBufAllocator byteBufAllocator) {
         Assert.requireNonNull(byteBufAllocator, "byteBufAllocator must not be null");
 
-        return Mono.fromSupplier(() -> {
-            ByteBuf out = byteBufAllocator.ioBuffer(MESSAGE_OVERHEAD + (this.data.readableBytes()));
-
+        return Mono.fromSupplier(() -> ByteBufUtils.encode(() -> byteBufAllocator.ioBuffer(MESSAGE_OVERHEAD + (this.data.readableBytes())), out -> {
             writeByte(out, 'd');
             writeLengthPlaceholder(out);
             writeBytes(out, this.data);
             this.release();
 
-            return writeSize(out);
-        });
+            writeSize(out);
+        }));
     }
 
     @Override
