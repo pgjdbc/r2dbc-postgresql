@@ -824,7 +824,7 @@ public final class ReactorNettyClient implements Client {
         }
 
         /**
-         * {@link Subscriber#onNext(Object)} callback. Decrements upstream demand and attempts to emit {@link BackendMessage} to an active {@link Conversation}. If a conversation has no demand, it
+         * {@link Subscriber#onNext(Object)} callback. Attempts to emit {@link BackendMessage} to an active {@link Conversation}. If a conversation has no demand, it
          * will be buffered.
          *
          * @param message the message to emit
@@ -837,8 +837,6 @@ public final class ReactorNettyClient implements Client {
                 Operators.onNextDropped(message, currentContext());
                 return;
             }
-
-            this.demand.decrementAndGet();
 
             // fast-path: emit directly while holding the drain guard so we cannot overtake an item that a
             // concurrent drain (triggered by demand on another thread) has polled from the buffer but not yet
@@ -976,6 +974,7 @@ public final class ReactorNettyClient implements Client {
         }
 
         private void emit(Conversation conversation, BackendMessage item) {
+            this.demand.decrementAndGet();
             if (conversation.canComplete(item)) {
                 this.conversations.poll();
                 conversation.complete(item);
@@ -985,7 +984,7 @@ public final class ReactorNettyClient implements Client {
         }
 
         private void demandMore() {
-            if (!hasBufferedItems() && this.demand.compareAndSet(0, DEMAND)) {
+            if (this.demand.compareAndSet(0, DEMAND)) {
                 this.upstream.request(DEMAND);
             }
         }
