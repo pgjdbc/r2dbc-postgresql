@@ -16,22 +16,33 @@
 
 package io.r2dbc.postgresql.client;
 
+import io.netty.buffer.ByteBuf;
+import io.r2dbc.postgresql.message.frontend.Bind;
 import io.r2dbc.postgresql.message.frontend.FrontendMessage;
 import io.r2dbc.postgresql.message.frontend.Query;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.springframework.util.ReflectionUtils;
 import org.springframework.util.StreamUtils;
+import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import reactor.netty.Connection;
 import reactor.test.StepVerifier;
 
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
+import java.util.Collections;
 
+import static io.r2dbc.postgresql.message.Format.FORMAT_BINARY;
+import static io.r2dbc.postgresql.util.ImWaitin.await;
+import static io.r2dbc.postgresql.util.TestByteBufAllocator.TEST;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -143,6 +154,45 @@ final class ReactorNettyClientUnitTests {
         this.client.close().block(Duration.ofSeconds(5));
 
         assertThat(StreamUtils.copyToByteArray(this.socket.getInputStream())).isEqualTo(TERMINATE);
+    }
+
+    @Test
+    void shouldReleaseBindParametersWhenMessageIsWritten() {
+
+        ByteBuf parameter = TEST.buffer(4).writeInt(42);
+        Sinks.Many<FrontendMessage> messages = Sinks.many().unicast().onBackpressureBuffer();
+        Disposable exchange = this.client.exchange(message -> false, messages.asFlux()).subscribe(message -> {
+        }, throwable -> {
+        });
+
+        messages.tryEmitNext(bind(parameter));
+
+        await().until(parameter::refCnt, it -> it == 0);
+        exchange.dispose();
+    }
+
+    @Test
+    void shouldReleaseBindParametersWhenChannelIsInactiveBeforeMessageIsWritten() {
+
+        Field field = ReflectionUtils.findField(ReactorNettyClient.class, "connection");
+        ReflectionUtils.makeAccessible(field);
+        Connection connection = (Connection) ReflectionUtils.getField(field, this.client);
+
+        ByteBuf parameter = TEST.buffer(4).writeInt(42);
+        Sinks.Many<FrontendMessage> messages = Sinks.many().unicast().onBackpressureBuffer();
+        StepVerifier verifier = this.client.exchange(message -> false, messages.asFlux()).as(StepVerifier::create).expectError().verifyLater();
+
+        connection.channel().eventLoop().execute(() -> {
+            connection.channel().close();
+            messages.tryEmitNext(bind(parameter));
+        });
+
+        verifier.verify(Duration.ofSeconds(5));
+        await().until(parameter::refCnt, it -> it == 0);
+    }
+
+    private static Bind bind(ByteBuf parameter) {
+        return new Bind("", Collections.singletonList(FORMAT_BINARY), Collections.singletonList(parameter), Collections.singletonList(FORMAT_BINARY), "");
     }
 
     private void send(byte[] message) throws IOException {
