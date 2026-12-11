@@ -20,7 +20,6 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.r2dbc.postgresql.ExceptionFactory.PostgresqlBadGrammarException;
 import io.r2dbc.spi.R2dbcNonTransientResourceException;
-import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +32,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 
+import static io.r2dbc.postgresql.util.ImWaitin.await;
 import static java.util.Arrays.asList;
 import static java.util.Collections.emptyList;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -162,7 +162,7 @@ class PostgresqlCopyInIntegrationTests extends AbstractIntegrationTests {
             .consumeErrorWith(e -> assertThat(e).isInstanceOf(PostgresqlBadGrammarException.class))
             .verify();
 
-        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> buffer.refCnt() == 0);
+        await().until(() -> buffer.refCnt() == 0);
         assertThat(buffer.refCnt()).describedAs("CopyData buffer must be released").isZero();
     }
 
