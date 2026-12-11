@@ -47,7 +47,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <r2dbc-spi.version>1.0.0.RELEASE</r2dbc-spi.version>
-        <reactor.version>2022.0.22</reactor.version>
+        <reactor.version>2026.0.0</reactor.version>
         <scram-client.version>3.4</scram-client.version>
         <spring-framework.version>7.1.0</spring-framework.version>
         <testcontainers.version>2.0.5</testcontainers.version>
