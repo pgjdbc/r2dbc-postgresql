@@ -16,14 +16,31 @@
 
 package io.r2dbc.postgresql;
 
+import io.netty.buffer.ByteBuf;
 import io.r2dbc.postgresql.api.PostgresqlResult;
-import io.r2dbc.postgresql.client.*;
+import io.r2dbc.postgresql.client.Binding;
+import io.r2dbc.postgresql.client.Client;
+import io.r2dbc.postgresql.client.EncodedParameter;
+import io.r2dbc.postgresql.client.PortalNameSupplier;
+import io.r2dbc.postgresql.client.TestClient;
 import io.r2dbc.postgresql.codec.MockCodecs;
-import io.r2dbc.postgresql.message.backend.*;
-import io.r2dbc.postgresql.message.frontend.*;
+import io.r2dbc.postgresql.message.backend.BindComplete;
+import io.r2dbc.postgresql.message.backend.CloseComplete;
+import io.r2dbc.postgresql.message.backend.CommandComplete;
+import io.r2dbc.postgresql.message.backend.ErrorResponse;
+import io.r2dbc.postgresql.message.backend.NoData;
+import io.r2dbc.postgresql.message.backend.RowDescription;
+import io.r2dbc.postgresql.message.frontend.Bind;
+import io.r2dbc.postgresql.message.frontend.Close;
+import io.r2dbc.postgresql.message.frontend.CompositeFrontendMessage;
+import io.r2dbc.postgresql.message.frontend.Describe;
+import io.r2dbc.postgresql.message.frontend.Execute;
+import io.r2dbc.postgresql.message.frontend.ExecutionType;
+import io.r2dbc.postgresql.message.frontend.Sync;
 import io.r2dbc.spi.R2dbcNonTransientResourceException;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.util.Arrays;
@@ -36,7 +53,10 @@ import static io.r2dbc.postgresql.client.EncodedParameter.NULL_VALUE;
 import static io.r2dbc.postgresql.codec.PostgresqlObjectId.INT4;
 import static io.r2dbc.postgresql.message.Format.FORMAT_BINARY;
 import static io.r2dbc.postgresql.util.TestByteBufAllocator.TEST;
-import static org.assertj.core.api.Assertions.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
@@ -365,4 +385,30 @@ final class PostgresqlStatementUnitTests {
         assertThatIllegalStateException().isThrownBy(() -> new PostgresqlStatement(MockContext.empty(), "SELECT").returnGeneratedValues())
             .withMessage("Statement is not a DELETE, INSERT, or UPDATE command");
     }
+
+    @Test
+    void releasesCollectedArgumentsOnCancel() {
+
+        ByteBuf first = TEST.buffer(4).writeInt(100);
+
+        MockCodecs codecs = MockCodecs.builder()
+            .encoding(100, new EncodedParameter(FORMAT_BINARY, INT4.getObjectId(), Mono.just(first)))
+            .encoding(200, new EncodedParameter(FORMAT_BINARY, INT4.getObjectId(), Mono.never()))
+            .build();
+
+        ConnectionResources context = MockContext.builder().codecs(codecs).build();
+
+        new PostgresqlStatement(context, "test-query-$1-$2")
+            .bind("$1", 100)
+            .bind("$2", 200)
+            .execute()
+            .flatMap(PostgresqlResult::getRowsUpdated)
+            .as(StepVerifier::create)
+            .thenAwait()
+            .thenCancel()
+            .verify();
+
+        assertThat(first.refCnt()).isZero();
+    }
+
 }
