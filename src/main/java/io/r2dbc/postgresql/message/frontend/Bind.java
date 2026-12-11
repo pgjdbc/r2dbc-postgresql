@@ -22,6 +22,7 @@ import io.netty.buffer.Unpooled;
 import io.netty.util.ReferenceCountUtil;
 import io.r2dbc.postgresql.message.Format;
 import io.r2dbc.postgresql.util.Assert;
+import io.r2dbc.postgresql.util.ByteBufUtils;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 
@@ -96,13 +97,7 @@ public final class Bind implements FrontendMessage, FrontendMessage.DirectEncode
     public Publisher<ByteBuf> encode(ByteBufAllocator byteBufAllocator) {
         Assert.requireNonNull(byteBufAllocator, "byteBufAllocator must not be null");
 
-        return Mono.fromSupplier(() -> {
-            ByteBuf out = byteBufAllocator.ioBuffer();
-
-            encode(out);
-
-            return out;
-        });
+        return Mono.fromSupplier(() -> ByteBufUtils.encode(byteBufAllocator::ioBuffer, this::encode));
     }
 
     @Override

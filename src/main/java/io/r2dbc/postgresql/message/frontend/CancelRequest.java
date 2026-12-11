@@ -19,6 +19,7 @@ package io.r2dbc.postgresql.message.frontend;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.r2dbc.postgresql.util.Assert;
+import io.r2dbc.postgresql.util.ByteBufUtils;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 
@@ -56,16 +57,14 @@ public final class CancelRequest implements FrontendMessage {
     public Publisher<ByteBuf> encode(ByteBufAllocator byteBufAllocator) {
         Assert.requireNonNull(byteBufAllocator, "byteBufAllocator must not be null");
 
-        return Mono.fromSupplier(() -> {
-            ByteBuf out = byteBufAllocator.ioBuffer(12 + this.secretKey.length);
-
+        return Mono.fromSupplier(() -> ByteBufUtils.encode(() -> byteBufAllocator.ioBuffer(12 + this.secretKey.length), out -> {
             writeLengthPlaceholder(out);
             writeInt(out, REQUEST_CODE);
             writeInt(out, this.processId);
             out.writeBytes(this.secretKey);
 
-            return writeSize(out, 0);
-        });
+            writeSize(out, 0);
+        }));
     }
 
     @Override

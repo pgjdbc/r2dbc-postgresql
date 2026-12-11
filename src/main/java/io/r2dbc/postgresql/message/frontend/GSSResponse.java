@@ -19,6 +19,7 @@ package io.r2dbc.postgresql.message.frontend;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.r2dbc.postgresql.util.Assert;
+import io.r2dbc.postgresql.util.ByteBufUtils;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 
@@ -53,15 +54,13 @@ public final class GSSResponse implements FrontendMessage {
     public Publisher<ByteBuf> encode(ByteBufAllocator byteBufAllocator) {
         Assert.requireNonNull(byteBufAllocator, "byteBufAllocator must not be null");
 
-        return Mono.fromSupplier(() -> {
-            ByteBuf out = byteBufAllocator.ioBuffer(MESSAGE_OVERHEAD + this.data.remaining());
-
+        return Mono.fromSupplier(() -> ByteBufUtils.encode(() -> byteBufAllocator.ioBuffer(MESSAGE_OVERHEAD + this.data.remaining()), out -> {
             writeByte(out, 'p');
             writeLengthPlaceholder(out);
             writeBytes(out, this.data);
 
-            return writeSize(out);
-        });
+            writeSize(out);
+        }));
     }
 
     @Override

@@ -20,6 +20,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.Unpooled;
 import io.r2dbc.postgresql.util.Assert;
+import io.r2dbc.postgresql.util.ByteBufUtils;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
@@ -83,9 +84,7 @@ public final class StartupMessage implements FrontendMessage {
     public Publisher<ByteBuf> encode(ByteBufAllocator byteBufAllocator) {
         Assert.requireNonNull(byteBufAllocator, "byteBufAllocator must not be null");
 
-        return Mono.fromSupplier(() -> {
-            ByteBuf out = byteBufAllocator.ioBuffer();
-
+        return Mono.fromSupplier(() -> ByteBufUtils.encode(byteBufAllocator::ioBuffer, out -> {
             writeLengthPlaceholder(out);
             writeShort(out, 3, 0);
             writeParameter(out, USER, this.username);
@@ -99,8 +98,8 @@ public final class StartupMessage implements FrontendMessage {
 
             writeByte(out, 0);
 
-            return writeSize(out, 0);
-        });
+            writeSize(out, 0);
+        }));
     }
 
     @Override
