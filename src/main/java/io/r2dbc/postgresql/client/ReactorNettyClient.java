@@ -63,6 +63,7 @@ import reactor.core.scheduler.Schedulers;
 import reactor.netty.Connection;
 import reactor.netty.channel.AbortedException;
 import reactor.netty.tcp.TcpClient;
+import reactor.netty.tcp.TcpResources;
 import reactor.util.Logger;
 import reactor.util.Loggers;
 import reactor.util.concurrent.Queues;
@@ -409,10 +410,6 @@ public final class ReactorNettyClient implements Client {
 
         TcpClient tcpClient = TcpClient.create(settings.getConnectionProvider()).remoteAddress(() -> socketAddress);
 
-        if (settings.hasLoopResources()) {
-            tcpClient = tcpClient.runOn(settings.getRequiredLoopResources());
-        }
-
         if (socketAddress instanceof InetSocketAddress) {
             tcpClient = tcpClient.resolver(it -> it.roundRobinSelection(true));
             tcpClient = tcpClient.option(ChannelOption.SO_KEEPALIVE, settings.isTcpKeepAlive());
@@ -422,6 +419,8 @@ public final class ReactorNettyClient implements Client {
         if (settings.hasConnectionTimeout()) {
             tcpClient = tcpClient.option(ChannelOption.CONNECT_TIMEOUT_MILLIS, settings.getConnectTimeoutMs());
         }
+
+        tcpClient = tcpClient.runOn(settings.hasLoopResources() ? settings.getRequiredLoopResources() : TcpResources.get());
 
         return tcpClient.doOnChannelInit((observer, channel, remoteAddress) -> {
             ChannelPipeline pipeline = channel.pipeline();
