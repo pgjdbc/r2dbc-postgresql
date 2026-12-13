@@ -39,7 +39,6 @@ import java.net.URL;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Properties;
-import java.util.function.Supplier;
 
 import static org.testcontainers.utility.MountableFile.forHostPath;
 
@@ -55,21 +54,9 @@ public final class PostgresqlServerExtension implements BeforeAllCallback, After
 
     static Network containerNetwork = null;
 
-    private final Supplier<PostgreSQLContainer> container = () -> {
-
-        if (PostgresqlServerExtension.containerInstance != null) {
-            return PostgresqlServerExtension.containerInstance;
-        }
-
-        PostgresqlServerExtension.containerNetwork = Network.newNetwork();
-        return PostgresqlServerExtension.containerInstance = container();
-    };
-
     private final String imageName;
 
     private final DatabaseContainer postgres;
-
-    private final boolean useTestContainer;
 
     private HikariDataSource dataSource;
 
@@ -82,7 +69,6 @@ public final class PostgresqlServerExtension implements BeforeAllCallback, After
     public PostgresqlServerExtension(String imageName) {
         this.imageName = imageName;
         this.postgres = getContainer();
-        this.useTestContainer = this.postgres instanceof TestContainer;
     }
 
     private DatabaseContainer getContainer() {
@@ -104,14 +90,35 @@ public final class PostgresqlServerExtension implements BeforeAllCallback, After
             return new External();
         }
 
-        return new TestContainer(this.container.get());
+        if (!IMAGE_NAME.equals(this.imageName)) {
+            return new TestContainer(container(Network.newNetwork()));
+        }
+
+        synchronized (PostgresqlServerExtension.class) {
+            if (containerInstance == null) {
+                containerNetwork = Network.newNetwork();
+                containerInstance = container(containerNetwork);
+            }
+            return new TestContainer(containerInstance);
+        }
     }
 
     @Override
     public void afterAll(ExtensionContext context) {
 
-        if (this.dataSource != null) {
-            this.dataSource.close();
+        try {
+            if (this.dataSource != null) {
+                this.dataSource.close();
+            }
+        } finally {
+            if (this.postgres instanceof TestContainer && !IMAGE_NAME.equals(this.imageName)) {
+                TestContainer server = (TestContainer) this.postgres;
+                try {
+                    server.container.stop();
+                } finally {
+                    server.getNetwork().close();
+                }
+            }
         }
     }
 
@@ -122,8 +129,8 @@ public final class PostgresqlServerExtension implements BeforeAllCallback, After
 
     public void initialize() {
 
-        if (this.useTestContainer) {
-            this.container.get().start();
+        if (this.postgres instanceof TestContainer) {
+            ((TestContainer) this.postgres).container.start();
         }
 
         initializeConnectors();
@@ -202,7 +209,7 @@ public final class PostgresqlServerExtension implements BeforeAllCallback, After
         return this.postgres;
     }
 
-    private PostgreSQLContainer container() {
+    private PostgreSQLContainer container(Network network) {
         PostgreSQLContainer container = new PostgreSQLContainer(this.imageName)
             .withCopyFileToContainer(getHostPath("server.crt", 0600), "/var/server.crt")
             .withCopyFileToContainer(getHostPath("server.key", 0600), "/var/server.key")
@@ -212,7 +219,7 @@ public final class PostgresqlServerExtension implements BeforeAllCallback, After
             .withCopyFileToContainer(getHostPath("test-db-init-script.sql", 0755),
                 "/docker-entrypoint-initdb.d/test-db-init-script.sql")
             .withReuse(true).withNetworkAliases("r2dbc-postgres").withCommand("/var/setup.sh")
-            .withNetwork(PostgresqlServerExtension.containerNetwork);
+            .withNetwork(network);
 
         return container;
     }

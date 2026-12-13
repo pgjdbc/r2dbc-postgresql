@@ -423,6 +423,18 @@ PostgresqlConnectionConfiguration.builder()
         .codecRegistrar(EnumCodec.builder().withEnum("my_enum",MyEnumType.class).build());
 ```
 
+To map types with the same name in different schemas, pass the schema and type name separately.
+Use the exact case of each catalog name (letters A-Z or a-z, digits, and underscores). The connection's `search_path` does not affect these registrations.
+
+```java
+EnumCodec.builder()
+    .withEnum("orders", "status", OrderStatus.class)
+    .withEnum("payments", "status", PaymentStatus.class)
+    .build();
+```
+
+Each mapping requires a distinct Java enum. Combining a qualified registration with an unqualified registration matching the same PostgreSQL type fails during connection setup.
+
 When available, the driver registers also an array variant of the codec.
 
 ## Data Type Mapping
