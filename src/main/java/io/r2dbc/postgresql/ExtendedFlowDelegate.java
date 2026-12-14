@@ -46,7 +46,6 @@ import io.r2dbc.postgresql.message.frontend.Sync;
 import io.r2dbc.postgresql.util.Operators;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.publisher.SynchronousSink;
 import reactor.util.concurrent.Queues;
@@ -57,6 +56,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
@@ -78,7 +78,7 @@ class ExtendedFlowDelegate {
      * message flow.
      *
      * @param resources  the {@link ConnectionResources} providing access to the {@link Client}
-     * @param factory    the {@link ExceptionFactory}
+     * @param exceptionFactory    the {@link ExceptionFactory}
      * @param query      the query to execute
      * @param binding    the {@link Binding} to bind
      * @param values     the binding values
@@ -86,33 +86,29 @@ class ExtendedFlowDelegate {
      *                   {@link Execute} sizes.
      * @param isCanceled whether the conversation is canceled
      * @return the messages received in response to the exchange
-     * @throws IllegalArgumentException if {@code bindings}, {@code client}, {@code portalNameSupplier}, or {@code statementName} is {@code null}
      */
-    public static Flux<BackendMessage> runQuery(ConnectionResources resources, ExceptionFactory factory, String query, Binding binding, List<ByteBuf> values, int fetchSize, AtomicBoolean isCanceled) {
-
-        StatementCache cache = resources.getStatementCache();
-        Client client = resources.getClient();
-        String portal = resources.getPortalNameSupplier().get();
+    public static Flux<BackendMessage> runQuery(ConnectionResources resources, ExceptionFactory exceptionFactory, String query, Binding binding, List<ByteBuf> values, int fetchSize,
+                                                AtomicBoolean isCanceled) {
 
         Flux<BackendMessage> exchange;
         boolean compatibilityMode = resources.getConfiguration().isCompatibilityMode();
-        boolean implicitTransactions = resources.getClient().getTransactionStatus() == TransactionStatus.IDLE;
-
-        ExtendedFlowOperator operator = new ExtendedFlowOperator(query, binding, cache, values, portal, resources.getConfiguration().isForceBinary());
+        Client client = resources.getClient();
+        boolean implicitTransactions = client.getTransactionStatus() == TransactionStatus.IDLE;
+        ExtendedFlowOperator operator = new ExtendedFlowOperator(query, binding, values, resources);
 
         if (compatibilityMode) {
 
             if (fetchSize == NO_LIMIT || implicitTransactions) {
-                exchange = fetchAll(operator, client, portal);
+                exchange = fetchAll(operator, client);
             } else {
-                exchange = fetchCursoredWithSync(operator, client, portal, fetchSize, isCanceled);
+                exchange = fetchCursoredWithSync(operator, client, fetchSize, isCanceled);
             }
         } else {
 
             if (fetchSize == NO_LIMIT) {
-                exchange = fetchAll(operator, client, portal);
+                exchange = fetchAll(operator, client);
             } else {
-                exchange = fetchCursoredWithFlush(operator, client, portal, fetchSize, isCanceled);
+                exchange = fetchCursoredWithFlush(operator, client, fetchSize, isCanceled);
             }
         }
 
@@ -123,7 +119,7 @@ class ExtendedFlowDelegate {
             }
         });
 
-        return exchange.doOnSubscribe(it -> QueryLogger.logQuery(client.getContext(), query)).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release).filter(RESULT_FRAME_FILTER).handle(factory::handleErrorResponse);
+        return exchange.doOnSubscribe(it -> QueryLogger.logQuery(client.getContext(), query)).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release).filter(RESULT_FRAME_FILTER).handle(exceptionFactory::handleErrorResponse);
     }
 
     /**
@@ -131,17 +127,11 @@ class ExtendedFlowDelegate {
      *
      * @param operator the flow operator
      * @param client   client to use
-     * @param portal   the portal
      * @return the resulting message stream
      */
-    private static Flux<BackendMessage> fetchAll(ExtendedFlowOperator operator, Client client, String portal) {
+    private static Flux<BackendMessage> fetchAll(ExtendedFlowOperator operator, Client client) {
 
-        Sinks.Many<FrontendMessage> requests = Sinks.many().unicast().onBackpressureBuffer(Queues.<FrontendMessage>small().get());
-        MessageFactory factory = () -> operator.getMessages(Arrays.asList(new Execute(portal, NO_LIMIT), new Close(portal, PORTAL), Sync.INSTANCE));
-
-        return client.exchange(operator.takeUntil(), Mono.<FrontendMessage>fromSupplier(() -> new CompositeFrontendMessage(factory.createMessages())).concatWith(requests.asFlux()))
-            .handle(handleReprepare(requests, operator, factory))
-            .doFinally(ignore -> operator.close(requests))
+        return operator.exchange(client, operator.takeUntil(), Arrays.asList(new Execute(operator.getPortal(), NO_LIMIT), new Close(operator.getPortal(), PORTAL), Sync.INSTANCE))
             .as(Operators::discardOnCancel);
     }
 
@@ -150,60 +140,51 @@ class ExtendedFlowDelegate {
      *
      * @param operator   the flow operator
      * @param client     client to use
-     * @param portal     the portal
      * @param fetchSize  fetch size per roundtrip
      * @param isCanceled whether the conversation is canceled
      * @return the resulting message stream
      */
-    private static Flux<BackendMessage> fetchCursoredWithSync(ExtendedFlowOperator operator, Client client, String portal, int fetchSize, AtomicBoolean isCanceled) {
+    private static Flux<BackendMessage> fetchCursoredWithSync(ExtendedFlowOperator operator, Client client, int fetchSize, AtomicBoolean isCanceled) {
 
-        Sinks.Many<FrontendMessage> requests = Sinks.many().unicast().onBackpressureBuffer(Queues.<FrontendMessage>small().get());
         AtomicBoolean done = new AtomicBoolean(false);
-
-        MessageFactory factory = () -> operator.getMessages(Arrays.asList(new Execute(portal, fetchSize), Sync.INSTANCE));
         Predicate<BackendMessage> takeUntil = operator.takeUntil();
 
-        return client.exchange(it -> done.get() && takeUntil.test(it), Mono.<FrontendMessage>fromSupplier(() -> new CompositeFrontendMessage(factory.createMessages())).concatWith(requests.asFlux()))
-            .handle(handleReprepare(requests, operator, factory))
+        return operator.exchange(client, it -> done.get() && takeUntil.test(it), Arrays.asList(new Execute(operator.getPortal(), fetchSize), Sync.INSTANCE))
             .handle((BackendMessage message, SynchronousSink<BackendMessage> sink) -> {
 
                 if (message instanceof CommandComplete) {
-                    requests.emitNext(new Close(portal, PORTAL), Sinks.EmitFailureHandler.FAIL_FAST);
-                    requests.emitNext(Sync.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
-                    requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+                    operator.sendSync(new Close(operator.getPortal(), PORTAL));
+                    operator.complete();
                     sink.next(message);
                 } else if (message instanceof CloseComplete) {
-                    requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+                    operator.complete();
                     done.set(true);
                     sink.next(message);
                 } else if (message instanceof ErrorResponse) {
                     done.set(true);
-                    requests.emitNext(Sync.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
-                    requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+                    operator.sendSync();
+                    operator.complete();
                     sink.next(message);
                 } else if (message instanceof PortalSuspended) {
 
                     if (isCanceled.get()) {
-                        requests.emitNext(new Close(portal, PORTAL), Sinks.EmitFailureHandler.FAIL_FAST);
-                        requests.emitNext(Sync.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
-                        requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+                        operator.sendSync(new Close(operator.getPortal(), PORTAL));
+                        operator.complete();
                     } else {
-                        requests.emitNext(new Execute(portal, fetchSize), Sinks.EmitFailureHandler.FAIL_FAST);
-                        requests.emitNext(Sync.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
+                        operator.sendSync(new Execute(operator.getPortal(), fetchSize));
                     }
                 } else if (message instanceof NoData) {
 
                     if (isCanceled.get()) {
-                        requests.emitNext(new Close(portal, PORTAL), Sinks.EmitFailureHandler.FAIL_FAST);
-                        requests.emitNext(Sync.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
-                        requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+                        operator.sendSync(new Close(operator.getPortal(), PORTAL));
+                        operator.complete();
                     } else {
                         done.set(true);
                     }
                 } else {
                     sink.next(message);
                 }
-            }).doFinally(ignore -> operator.close(requests))
+            })
             .as(flux -> Operators.discardOnCancel(flux, () -> isCanceled.set(true)));
     }
 
@@ -213,69 +194,35 @@ class ExtendedFlowDelegate {
      *
      * @param operator   the flow operator
      * @param client     client to use
-     * @param portal     the portal
      * @param fetchSize  fetch size per roundtrip
      * @param isCanceled whether the conversation is canceled
      * @return the resulting message stream
      */
-    private static Flux<BackendMessage> fetchCursoredWithFlush(ExtendedFlowOperator operator, Client client, String portal, int fetchSize, AtomicBoolean isCanceled) {
+    private static Flux<BackendMessage> fetchCursoredWithFlush(ExtendedFlowOperator operator, Client client, int fetchSize, AtomicBoolean isCanceled) {
 
-        Sinks.Many<FrontendMessage> requests = Sinks.many().unicast().onBackpressureBuffer(Queues.<FrontendMessage>small().get());
-
-        MessageFactory factory = () -> operator.getMessages(Arrays.asList(new Execute(portal, fetchSize), Flush.INSTANCE));
-
-        return client.exchange(operator.takeUntil(), Mono.<FrontendMessage>fromSupplier(() -> new CompositeFrontendMessage(factory.createMessages())).concatWith(requests.asFlux()))
-            .handle(handleReprepare(requests, operator, factory))
+        return operator.exchange(client, operator.takeUntil(), Arrays.asList(new Execute(operator.getPortal(), fetchSize), Flush.INSTANCE))
             .handle((BackendMessage message, SynchronousSink<BackendMessage> sink) -> {
 
                 if (message instanceof CommandComplete) {
-                    requests.emitNext(new Close(portal, PORTAL), Sinks.EmitFailureHandler.FAIL_FAST);
-                    requests.emitNext(Sync.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
-                    requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+                    operator.sendSync(new Close(operator.getPortal(), PORTAL));
+                    operator.complete();
                     sink.next(message);
                 } else if (message instanceof ErrorResponse) {
-                    requests.emitNext(Sync.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
-                    requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+                    operator.sendSync();
+                    operator.complete();
                     sink.next(message);
                 } else if (message instanceof PortalSuspended) {
                     if (isCanceled.get()) {
-                        requests.emitNext(new Close(portal, PORTAL), Sinks.EmitFailureHandler.FAIL_FAST);
-                        requests.emitNext(Sync.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
-                        requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+                        operator.sendSync(new Close(operator.getPortal(), PORTAL));
+                        operator.complete();
                     } else {
-                        requests.emitNext(new Execute(portal, fetchSize), Sinks.EmitFailureHandler.FAIL_FAST);
-                        requests.emitNext(Flush.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
+                        operator.send(new Execute(operator.getPortal(), fetchSize), Flush.INSTANCE);
                     }
                 } else {
                     sink.next(message);
                 }
-            }).doFinally(ignore -> operator.close(requests))
+            })
             .as(flux -> Operators.discardOnCancel(flux, () -> isCanceled.set(true)));
-    }
-
-    private static BiConsumer<BackendMessage, SynchronousSink<BackendMessage>> handleReprepare(Sinks.Many<FrontendMessage> requests, ExtendedFlowOperator operator, MessageFactory messageFactory) {
-        AtomicBoolean reprepared = new AtomicBoolean();
-
-        return (message, sink) -> {
-
-            if (message instanceof ErrorResponse && requiresReprepare((ErrorResponse) message)) {
-
-                operator.evictCachedStatement();
-
-                if (reprepared.compareAndSet(false, true)) {
-
-                    List<FrontendMessage.DirectEncoder> messages = messageFactory.createMessages();
-                    if (!messages.contains(Sync.INSTANCE)) {
-                        messages.add(0, Sync.INSTANCE);
-                    }
-                    requests.emitNext(new CompositeFrontendMessage(messages), Sinks.EmitFailureHandler.FAIL_FAST);
-
-                    return;
-                }
-            }
-
-            sink.next(message);
-        };
     }
 
     private static boolean requiresReprepare(ErrorResponse errorResponse) {
@@ -299,43 +246,137 @@ class ExtendedFlowDelegate {
             || "RevalidateCachedPlan".equals(routine); // <= 9.1
     }
 
-    interface MessageFactory {
-
-        List<FrontendMessage.DirectEncoder> createMessages();
-
-    }
-
     /**
      * Operator to encapsulate common activity around the extended flow. Subclasses {@link AtomicInteger} to capture the number of ReadyForQuery frames.
      */
     static class ExtendedFlowOperator extends AtomicInteger implements Predicate<BackendMessage> {
 
+        private static final AtomicIntegerFieldUpdater<ExtendedFlowOperator> UPDATER = AtomicIntegerFieldUpdater.newUpdater(ExtendedFlowOperator.class, "status");
+
+        private static final int STATUS_INITIAL = 0;
+
+        private static final int STATUS_PREPARED = 1;
+
+        private static final int STATUS_REQUESTED = 2;
+
+        private static final int STATUS_CLOSED = 3;
+
         private final String sql;
 
         private final Binding binding;
 
-        private volatile @Nullable String name;
+        private final List<ByteBuf> values;
 
         private final StatementCache cache;
-
-        private final List<ByteBuf> values;
 
         private final String portal;
 
         private final boolean forceBinary;
 
-        public ExtendedFlowOperator(String sql, Binding binding, StatementCache cache, List<ByteBuf> values, String portal, boolean forceBinary) {
+        private final Sinks.Many<FrontendMessage> requests = Sinks.many().unicast().onBackpressureBuffer(Queues.<FrontendMessage>small().get());
+
+        private volatile @Nullable String name;
+
+        private volatile int status = STATUS_INITIAL;
+
+        public ExtendedFlowOperator(String sql, Binding binding, List<ByteBuf> values, ConnectionResources resources) {
+            this(sql, binding, values, resources.getStatementCache(), resources.getPortalNameSupplier().get(), resources.getConfiguration().isForceBinary());
+        }
+
+        private ExtendedFlowOperator(String sql, Binding binding, List<ByteBuf> values, StatementCache cache, String portal, boolean forceBinary) {
             this.sql = sql;
             this.binding = binding;
-            this.cache = cache;
             this.values = values;
+            this.cache = cache;
             this.portal = portal;
             this.forceBinary = forceBinary;
         }
 
-        public void close(Sinks.Many<FrontendMessage> requests) {
-            requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+        public String getPortal() {
+            return this.portal;
+        }
+
+        public Flux<BackendMessage> exchange(Client client, Predicate<BackendMessage> takeUntil, List<FrontendMessage.DirectEncoder> tail) {
+
+            Flux<FrontendMessage> initialRequest = Flux.generate(sink -> {
+
+                if (UPDATER.compareAndSet(this, STATUS_PREPARED, STATUS_REQUESTED)) {
+                    try {
+                        sink.next(new CompositeFrontendMessage(createMessages(tail)));
+                    } finally {
+                        this.values.forEach(ReferenceCountUtil::release);
+                    }
+                }
+
+                sink.complete();
+            });
+
+            return client.exchange(takeUntil, initialRequest.concatWith(this.requests.asFlux()))
+                .doFirst(this::prepare)
+                .handle(handleReprepare(tail))
+                .doFinally(ignore -> close());
+        }
+
+        /**
+         * Send one or multiple messages.
+         */
+        public void send(FrontendMessage... messages) {
+            for (FrontendMessage message : messages) {
+                this.requests.emitNext(message, Sinks.EmitFailureHandler.FAIL_FAST);
+            }
+        }
+
+        /**
+         * Send one or multiple messages followed by {@link Sync}.
+         */
+        public void sendSync(FrontendMessage... messages) {
+            send(messages);
+            this.requests.emitNext(Sync.INSTANCE, Sinks.EmitFailureHandler.FAIL_FAST);
+        }
+
+        public void complete() {
+            this.requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+        }
+
+        private void prepare() {
+            this.values.forEach(ByteBuf::retain);
+            UPDATER.set(this, STATUS_PREPARED);
+        }
+
+        private void close() {
+
+            complete();
+
+            if (UPDATER.getAndSet(this, STATUS_CLOSED) == STATUS_PREPARED) {
+                this.values.forEach(ReferenceCountUtil::release);
+            }
+
             this.values.forEach(ReferenceCountUtil::release);
+        }
+
+        private BiConsumer<BackendMessage, SynchronousSink<BackendMessage>> handleReprepare(List<FrontendMessage.DirectEncoder> tail) {
+            AtomicBoolean reprepared = new AtomicBoolean();
+
+            return (message, sink) -> {
+
+                if (message instanceof ErrorResponse && requiresReprepare((ErrorResponse) message)) {
+
+                    evictCachedStatement();
+
+                    if (reprepared.compareAndSet(false, true)) {
+
+                        List<FrontendMessage.DirectEncoder> messages = createMessages(tail);
+                        if (!messages.contains(Sync.INSTANCE)) {
+                            messages.add(0, Sync.INSTANCE);
+                        }
+                        send(new CompositeFrontendMessage(messages));
+
+                        return;
+                    }
+                }
+
+                sink.next(message);
+            };
         }
 
         public void evictCachedStatement() {
@@ -376,7 +417,7 @@ class ExtendedFlowDelegate {
             }
         }
 
-        public List<FrontendMessage.DirectEncoder> getMessages(Collection<FrontendMessage.DirectEncoder> append) {
+        private List<FrontendMessage.DirectEncoder> createMessages(Collection<FrontendMessage.DirectEncoder> tail) {
             incrementAndGet();
             List<FrontendMessage.DirectEncoder> messagesToSend = new ArrayList<>(6);
 
@@ -393,7 +434,7 @@ class ExtendedFlowDelegate {
 
             messagesToSend.add(bind);
             messagesToSend.add(new Describe(this.portal, PORTAL));
-            messagesToSend.addAll(append);
+            messagesToSend.addAll(tail);
 
             return messagesToSend;
         }
