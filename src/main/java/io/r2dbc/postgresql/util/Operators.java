@@ -18,6 +18,9 @@ package io.r2dbc.postgresql.util;
 
 import org.reactivestreams.Subscription;
 import reactor.core.publisher.Flux;
+import reactor.util.concurrent.Queues;
+
+import java.util.function.Predicate;
 
 /**
  * Operator utility.
@@ -58,6 +61,20 @@ public final class Operators {
      */
     public static <T> Flux<T> discardOnCancel(Flux<? extends T> source, Runnable cancelConsumer) {
         return new FluxDiscardOnCancel<>(source, cancelConsumer);
+    }
+
+    /**
+     * Split the {@link Flux source} into windows that each end with the element matching the {@link Predicate boundary trigger}. Behaves like {@link Flux#windowUntil(Predicate)} and
+     * discards elements that are bound for a cancelled window exactly once, also when cancellation races with element delivery.
+     *
+     * @param source          the source to window.
+     * @param boundaryTrigger a predicate that triggers the end of the current window when it matches an element.
+     * @param <T>             The type of values in both source and windows.
+     * @return a {@link Flux} of windows.
+     * @since 1.1.4
+     */
+    public static <T> Flux<Flux<T>> windowUntil(Flux<T> source, Predicate<T> boundaryTrigger) {
+        return new FluxWindowUntil<>(source, boundaryTrigger, Queues.SMALL_BUFFER_SIZE);
     }
 
 }

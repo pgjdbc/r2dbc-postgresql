@@ -17,18 +17,23 @@
 package io.r2dbc.postgresql;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.UnpooledHeapByteBuf;
 import io.r2dbc.postgresql.api.PostgresqlResult;
 import io.r2dbc.postgresql.client.Binding;
 import io.r2dbc.postgresql.client.Client;
+import io.r2dbc.postgresql.client.ConnectionContext;
 import io.r2dbc.postgresql.client.EncodedParameter;
 import io.r2dbc.postgresql.client.PortalNameSupplier;
 import io.r2dbc.postgresql.client.TestClient;
 import io.r2dbc.postgresql.codec.MockCodecs;
+import io.r2dbc.postgresql.message.backend.BackendMessage;
 import io.r2dbc.postgresql.message.backend.BindComplete;
 import io.r2dbc.postgresql.message.backend.CloseComplete;
 import io.r2dbc.postgresql.message.backend.CommandComplete;
+import io.r2dbc.postgresql.message.backend.DataRow;
 import io.r2dbc.postgresql.message.backend.ErrorResponse;
 import io.r2dbc.postgresql.message.backend.NoData;
+import io.r2dbc.postgresql.message.backend.ReadyForQuery;
 import io.r2dbc.postgresql.message.backend.RowDescription;
 import io.r2dbc.postgresql.message.frontend.Bind;
 import io.r2dbc.postgresql.message.frontend.Close;
@@ -41,13 +46,16 @@ import io.r2dbc.spi.R2dbcNonTransientResourceException;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import reactor.test.StepVerifier;
 
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.NoSuchElementException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static io.r2dbc.postgresql.client.EncodedParameter.NULL_VALUE;
 import static io.r2dbc.postgresql.codec.PostgresqlObjectId.INT4;
@@ -58,6 +66,7 @@ import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
@@ -409,6 +418,52 @@ final class PostgresqlStatementUnitTests {
             .verify();
 
         assertThat(first.refCnt()).isZero();
+    }
+
+    @Test
+    void shouldReleaseRowsWhenCancelledFromAnotherThread() throws InterruptedException {
+
+        AtomicLong allocated = new AtomicLong();
+        AtomicLong released = new AtomicLong();
+        Client client = mock(Client.class);
+
+        when(client.getContext()).thenReturn(new ConnectionContext());
+        when(client.exchange(any())).thenAnswer(invocation -> {
+            int count = 500 + ThreadLocalRandom.current().nextInt(500);
+            return Flux.<BackendMessage>just(new RowDescription(Collections.emptyList()))
+                .concatWith(Flux.range(0, count).map(ignore -> {
+                    allocated.incrementAndGet();
+
+                    ByteBuf buffer = new UnpooledHeapByteBuf(TEST, 4, 4) {
+
+                        @Override
+                        protected void deallocate() {
+                            released.incrementAndGet();
+                            super.deallocate();
+                        }
+
+                    };
+
+                    return new DataRow(buffer.writeInt(1));
+                }))
+                .concatWith(Flux.just(new CommandComplete("SELECT", null, (long) count), new ReadyForQuery(ReadyForQuery.TransactionStatus.IDLE)))
+                .subscribeOn(Schedulers.single());
+        });
+        ConnectionResources context = MockContext.builder().client(client).build();
+
+        for (int i = 0; i < 500; i++) {
+            ThreadLocalRandom random = ThreadLocalRandom.current();
+            new PostgresqlStatement(context, "SELECT").execute()
+                .flatMap(result -> result.map(row -> 1))
+                .publishOn(Schedulers.boundedElastic(), 1 + random.nextInt(32))
+                .take(1 + random.nextInt(500))
+                .blockLast();
+        }
+
+        Thread.sleep(1000);
+
+        long lost = (allocated.get() - released.get());
+        assertThat(lost).as("created=" + allocated.get() + " released=" + released.get() + " lost=" + lost).isZero();
     }
 
 }
