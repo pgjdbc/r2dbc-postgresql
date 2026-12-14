@@ -204,7 +204,7 @@ final class PostgresqlStatement implements io.r2dbc.postgresql.api.PostgresqlSta
 
         if (this.parsedSql.getParameterCount() != 0) {
             // Extended query protocol
-            if (this.bindings.size() == 0) {
+            if (this.bindings.isEmpty()) {
                 throw new IllegalStateException("No parameters have been bound");
             }
 
@@ -251,7 +251,7 @@ final class PostgresqlStatement implements io.r2dbc.postgresql.api.PostgresqlSta
         }
 
         return exchange.windowUntil(WINDOW_UNTIL)
-            .<io.r2dbc.postgresql.api.PostgresqlResult>map(messages -> PostgresqlResult.toResult(this.resources, messages, factory))
+            .<io.r2dbc.postgresql.api.PostgresqlResult>map(messages -> PostgresqlResult.toResult(this.resources, messages.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release), factory))
             .as(source -> Operators.discardOnCancel(source, () -> {
                 canceled.set(true);
                 onCancel.complete(null);

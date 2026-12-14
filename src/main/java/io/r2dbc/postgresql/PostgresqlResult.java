@@ -109,7 +109,7 @@ final class PostgresqlResult extends AbstractReferenceCounted implements io.r2db
     public <T> Flux<T> map(BiFunction<Row, RowMetadata, ? extends T> f) {
         Assert.requireNonNull(f, "f must not be null");
 
-        return (Flux<T>) this.messages
+        return this.messages
             .handle((message, sink) -> {
 
                 try {
@@ -147,7 +147,6 @@ final class PostgresqlResult extends AbstractReferenceCounted implements io.r2db
 
     @Override
     protected void deallocate() {
-
         // drain messages for cleanup
         this.getRowsUpdated().subscribe();
     }
