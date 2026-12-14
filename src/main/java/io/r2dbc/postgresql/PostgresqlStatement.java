@@ -250,7 +250,7 @@ final class PostgresqlStatement implements io.r2dbc.postgresql.api.PostgresqlSta
             exchange = SimpleQueryMessageFlow.exchange(this.resources.getClient(), sql);
         }
 
-        return exchange.windowUntil(WINDOW_UNTIL)
+        return Operators.windowUntil(exchange, WINDOW_UNTIL)
             .<io.r2dbc.postgresql.api.PostgresqlResult>map(messages -> PostgresqlResult.toResult(this.resources, messages.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release), factory))
             .as(source -> Operators.discardOnCancel(source, () -> {
                 canceled.set(true);

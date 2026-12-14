@@ -30,6 +30,7 @@ import io.r2dbc.postgresql.replication.ReplicationSlot;
 import io.r2dbc.postgresql.replication.ReplicationSlotRequest;
 import io.r2dbc.postgresql.replication.ReplicationStream;
 import io.r2dbc.postgresql.util.Assert;
+import io.r2dbc.postgresql.util.Operators;
 import io.r2dbc.spi.Row;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -91,7 +92,7 @@ final class DefaultPostgresqlReplicationConnection implements io.r2dbc.postgresq
 
         return Mono.fromDirect(this.client.exchange(requestSink.asFlux())
             .handle(exceptionFactory::handleErrorResponse)
-            .windowUntil(WINDOW_UNTIL)
+            .as(source -> Operators.windowUntil(source, WINDOW_UNTIL))
             .map(messages -> {
                 return (ReplicationStream) new PostgresReplicationStream(this.client.getByteBufAllocator(), request, requestSink, messages);
             })).doOnSubscribe(it -> {
