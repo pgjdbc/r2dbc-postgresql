@@ -23,9 +23,12 @@ import io.r2dbc.postgresql.client.TransactionStatus;
 import io.r2dbc.spi.R2dbcBadGrammarException;
 import io.r2dbc.spi.R2dbcException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.test.StepVerifier;
 
 import java.lang.reflect.Field;
+import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -69,6 +72,41 @@ final class PostgresqlConnectionErrorsIntegrationTests extends AbstractIntegrati
         this.connection.rollbackTransaction().as(StepVerifier::create).verifyComplete();
 
         assertThat(this.connection.isAutoCommit()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rollbackShouldRecoverFromFailedCursorFetch(boolean compatibilityMode) {
+
+        PostgresqlConnection connection = getConnectionFactory(builder -> builder.compatibilityMode(compatibilityMode)).create().block();
+
+        connection.beginTransaction().as(StepVerifier::create).verifyComplete();
+        connection.createStatement("SELECT 1 / ($1 - $1)").bind(0, 1).fetchSize(1).execute().flatMap(r -> r.map(row -> row.get(0))).as(StepVerifier::create).verifyError(R2dbcBadGrammarException.class);
+
+        connection.rollbackTransaction().as(StepVerifier::create).verifyComplete();
+
+        connection.createStatement("SELECT 42").execute().flatMap(r -> r.map(row -> row.get(0, Integer.class))).as(StepVerifier::create).expectNext(42).verifyComplete();
+
+        connection.close().as(StepVerifier::create).verifyComplete();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rollbackShouldRecoverFromDeallocatedStatementInCursorFetch(boolean compatibilityMode) {
+
+        PostgresqlConnection connection = getConnectionFactory(builder -> builder.compatibilityMode(compatibilityMode)).create().block();
+
+        connection.createStatement("SELECT 1 WHERE $1 = $1").bind(0, 1).fetchSize(1).execute().flatMap(r -> r.map(row -> row.get(0))).as(StepVerifier::create).expectNextCount(1).verifyComplete();
+        connection.createStatement("DEALLOCATE ALL").execute().flatMap(PostgresqlResult::getRowsUpdated).as(StepVerifier::create).verifyComplete();
+
+        connection.beginTransaction().as(StepVerifier::create).verifyComplete();
+        connection.createStatement("SELECT 1 WHERE $1 = $1").bind(0, 1).fetchSize(1).execute().flatMap(r -> r.map(row -> row.get(0))).as(StepVerifier::create).verifyError(R2dbcException.class);
+
+        connection.rollbackTransaction().as(StepVerifier::create).expectComplete().verify(Duration.ofSeconds(5));
+
+        connection.createStatement("SELECT 42").execute().flatMap(r -> r.map(row -> row.get(0, Integer.class))).as(StepVerifier::create).expectNext(42).verifyComplete();
+
+        connection.close().as(StepVerifier::create).verifyComplete();
     }
 
 }
