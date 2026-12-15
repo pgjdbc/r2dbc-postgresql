@@ -400,6 +400,7 @@ final class FluxWindowUntil<T> extends FluxOperator<T, Flux<T>> {
         WindowFlux(Queue<T> queue, WindowUntilMain<T> parent) {
             this.queue = queue;
             this.parent = parent;
+            this.ctx = parent.ctx;
             this.deferred = true;
         }
 
