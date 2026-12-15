@@ -147,9 +147,8 @@ class ExtendedFlowDelegate {
     private static Flux<BackendMessage> fetchCursoredWithSync(ExtendedFlowOperator operator, Client client, int fetchSize, AtomicBoolean isCanceled) {
 
         AtomicBoolean done = new AtomicBoolean(false);
-        Predicate<BackendMessage> takeUntil = operator.takeUntil();
 
-        return operator.exchange(client, it -> done.get() && takeUntil.test(it), Arrays.asList(new Execute(operator.getPortal(), fetchSize), Sync.INSTANCE))
+        return operator.exchange(client, it -> done.get() && it instanceof ReadyForQuery, Arrays.asList(new Execute(operator.getPortal(), fetchSize), Sync.INSTANCE))
             .handle((BackendMessage message, SynchronousSink<BackendMessage> sink) -> {
 
                 if (message instanceof CommandComplete) {
@@ -162,7 +161,6 @@ class ExtendedFlowDelegate {
                     sink.next(message);
                 } else if (message instanceof ErrorResponse) {
                     done.set(true);
-                    operator.sendSync();
                     operator.complete();
                     sink.next(message);
                 } else if (message instanceof PortalSuspended) {
