@@ -29,6 +29,7 @@ import io.r2dbc.postgresql.message.backend.BackendMessage;
 import io.r2dbc.postgresql.message.backend.BindComplete;
 import io.r2dbc.postgresql.message.backend.CloseComplete;
 import io.r2dbc.postgresql.message.backend.CommandComplete;
+import io.r2dbc.postgresql.message.backend.EmptyQueryResponse;
 import io.r2dbc.postgresql.message.backend.ErrorResponse;
 import io.r2dbc.postgresql.message.backend.NoData;
 import io.r2dbc.postgresql.message.backend.ParseComplete;
@@ -90,27 +91,27 @@ class ExtendedFlowDelegate {
     public static Flux<BackendMessage> runQuery(ConnectionResources resources, ExceptionFactory exceptionFactory, String query, Binding binding, List<ByteBuf> values, int fetchSize,
                                                 AtomicBoolean isCanceled) {
 
-        Flux<BackendMessage> exchange;
         boolean compatibilityMode = resources.getConfiguration().isCompatibilityMode();
         Client client = resources.getClient();
-        boolean implicitTransactions = client.getTransactionStatus() == TransactionStatus.IDLE;
         ExtendedFlowOperator operator = new ExtendedFlowOperator(query, binding, values, resources);
 
-        if (compatibilityMode) {
+        Flux<BackendMessage> exchange = Flux.defer(() -> {
 
-            if (fetchSize == NO_LIMIT || implicitTransactions) {
-                exchange = fetchAll(operator, client);
-            } else {
-                exchange = fetchCursoredWithSync(operator, client, fetchSize, isCanceled);
+            if (compatibilityMode) {
+
+                if (fetchSize == NO_LIMIT || client.getTransactionStatus() == TransactionStatus.IDLE) {
+                    return fetchAll(operator, client);
+                }
+
+                return fetchCursoredWithSync(operator, client, fetchSize, isCanceled);
             }
-        } else {
 
             if (fetchSize == NO_LIMIT) {
-                exchange = fetchAll(operator, client);
-            } else {
-                exchange = fetchCursoredWithFlush(operator, client, fetchSize, isCanceled);
+                return fetchAll(operator, client);
             }
-        }
+
+            return fetchCursoredWithFlush(operator, client, fetchSize, isCanceled);
+        });
 
         exchange = exchange.doOnNext(message -> {
 
@@ -146,38 +147,27 @@ class ExtendedFlowDelegate {
      */
     private static Flux<BackendMessage> fetchCursoredWithSync(ExtendedFlowOperator operator, Client client, int fetchSize, AtomicBoolean isCanceled) {
 
-        AtomicBoolean done = new AtomicBoolean(false);
-
-        return operator.exchange(client, it -> done.get() && it instanceof ReadyForQuery, Arrays.asList(new Execute(operator.getPortal(), fetchSize), Sync.INSTANCE))
+        return operator.exchange(client, it -> operator.isDone() && it instanceof ReadyForQuery, Arrays.asList(new Execute(operator.getPortal(), fetchSize), Sync.INSTANCE))
             .handle((BackendMessage message, SynchronousSink<BackendMessage> sink) -> {
 
-                if (message instanceof CommandComplete) {
-                    operator.sendSync(new Close(operator.getPortal(), PORTAL));
-                    operator.complete();
+                if (message instanceof CommandComplete || message instanceof EmptyQueryResponse) {
+                    operator.closePortal();
                     sink.next(message);
                 } else if (message instanceof CloseComplete) {
-                    operator.complete();
-                    done.set(true);
+                    operator.done();
                     sink.next(message);
                 } else if (message instanceof ErrorResponse) {
-                    done.set(true);
-                    operator.complete();
+
+                    if (!operator.isClosingPortal()) {
+                        operator.done();
+                    }
                     sink.next(message);
                 } else if (message instanceof PortalSuspended) {
 
                     if (isCanceled.get()) {
-                        operator.sendSync(new Close(operator.getPortal(), PORTAL));
-                        operator.complete();
+                        operator.closePortal();
                     } else {
                         operator.sendSync(new Execute(operator.getPortal(), fetchSize));
-                    }
-                } else if (message instanceof NoData) {
-
-                    if (isCanceled.get()) {
-                        operator.sendSync(new Close(operator.getPortal(), PORTAL));
-                        operator.complete();
-                    } else {
-                        done.set(true);
                     }
                 } else {
                     sink.next(message);
@@ -201,7 +191,7 @@ class ExtendedFlowDelegate {
         return operator.exchange(client, operator.takeUntil(), Arrays.asList(new Execute(operator.getPortal(), fetchSize), Flush.INSTANCE))
             .handle((BackendMessage message, SynchronousSink<BackendMessage> sink) -> {
 
-                if (message instanceof CommandComplete) {
+                if (message instanceof CommandComplete || message instanceof EmptyQueryResponse) {
                     operator.sendSync(new Close(operator.getPortal(), PORTAL));
                     operator.complete();
                     sink.next(message);
@@ -257,7 +247,11 @@ class ExtendedFlowDelegate {
 
         private static final int STATUS_REQUESTED = 2;
 
-        private static final int STATUS_CLOSED = 3;
+        private static final int STATUS_CLOSING_PORTAL = 3;
+
+        private static final int STATUS_DONE = 4;
+
+        private static final int STATUS_CLOSED = 5;
 
         private final String sql;
 
@@ -334,6 +328,25 @@ class ExtendedFlowDelegate {
 
         public void complete() {
             this.requests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+        }
+
+        public void closePortal() {
+            UPDATER.set(this, STATUS_CLOSING_PORTAL);
+            sendSync(new Close(this.portal, PORTAL));
+            complete();
+        }
+
+        public void done() {
+            UPDATER.set(this, STATUS_DONE);
+            complete();
+        }
+
+        public boolean isClosingPortal() {
+            return this.status == STATUS_CLOSING_PORTAL;
+        }
+
+        public boolean isDone() {
+            return this.status == STATUS_DONE;
         }
 
         private void prepare() {
