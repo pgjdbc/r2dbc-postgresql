@@ -7,14 +7,21 @@ on: [pull_request]
 
 jobs:
   pr-build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            mvn: ./mvnw
+          - os: windows-latest
+            mvn: ./mvnw.cmd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          java-version: 25
+          java-version: 27
           distribution: temurin
           cache: maven
       - name: Build with Maven
-        run: ./mvnw -B verify -D skipITs
+        run: ${{ matrix.mvn }} -B verify -D skipITs

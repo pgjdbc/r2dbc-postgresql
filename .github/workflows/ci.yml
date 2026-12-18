@@ -10,17 +10,28 @@ on:
 jobs:
   build:
     if: github.repository == 'pgjdbc/r2dbc-postgresql'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            mvn: ./mvnw
+          - os: windows-latest
+            mvn: ./mvnw.cmd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          java-version: 25
+          java-version: 27
           distribution: temurin
           cache: maven
-      - name: Build with Maven
+      - name: Verify with Maven
+        if: runner.os == 'Windows'
+        run: ${{ matrix.mvn }} -B verify -D skipITs
+      - name: Deploy with Maven
+        if: runner.os == 'Linux'
         env:
           CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
           CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
-        run: ./mvnw -B deploy -D skipITs -P snapshot -s settings.xml
+        run: ${{ matrix.mvn }} -B deploy -D skipITs -P snapshot -s settings.xml
