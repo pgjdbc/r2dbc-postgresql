@@ -17,6 +17,7 @@
 package io.r2dbc.postgresql.client;
 
 import io.netty.buffer.ByteBuf;
+import io.r2dbc.postgresql.api.PostgresqlException;
 import io.r2dbc.postgresql.message.frontend.Bind;
 import io.r2dbc.postgresql.message.frontend.FrontendMessage;
 import io.r2dbc.postgresql.message.frontend.Query;
@@ -98,6 +99,15 @@ final class ReactorNettyClientUnitTests {
 
         StreamUtils.copyToByteArray(this.socket.getInputStream());
         assertThat(this.client.isConnected()).isFalse();
+    }
+
+    @Test
+    void shouldReportConnectionErrorAfterServerClosedConnection() throws Exception {
+
+        this.socket.close();
+        await().until(this.client::isConnected, it -> !it);
+
+        this.client.exchange(Mono.just(new Query("SELECT 1"))).as(StepVerifier::create).expectErrorMatches(PostgresqlException::isConnectionError).verify(Duration.ofSeconds(5));
     }
 
     @Test
