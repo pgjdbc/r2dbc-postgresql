@@ -1,6 +1,21 @@
 R2DBC PostgreSQL Changelog
 =============================
 
+1.1.4.RELEASE
+-----------------------------------------
+* DNS UDP sockets retained #756
+* Channel stays open after an inbound error such as `ResponseQueueException` #759
+* `ResponseQueueException: Response queue is full` under concurrent cursored reads #761
+* Encoded bind values leak when a statement is cancelled while they are encoded #754
+* Exceptions of type Error are not handled by the library #610
+* Bind parameter `ByteBufs` still leak on cancellation #757
+* `IllegalReferenceCountException` in `ExtendedFlowOperator.getMessages` when an exchange terminates before its request is sent #774
+* `ByteBuf.release()` was not called before it's garbage-collected #580
+* Subsequent queries after an error in extended receive the previous query result #775
+* Upgrade to Netty 4.1.142.Final #770
+* Upgrade to SCRAM Client 3.4 #769
+* Upgrade to Maven 3.10.3 #768
+
 1.1.3.RELEASE
 -----------------------------------------
 * DefaultNameResolver blocks event loop during DNS resolution #721
