@@ -17,6 +17,7 @@
 package io.r2dbc.postgresql;
 
 import io.r2dbc.postgresql.api.PostgresqlConnection;
+import io.r2dbc.postgresql.api.PostgresqlException;
 import io.r2dbc.postgresql.api.PostgresqlResult;
 import io.r2dbc.postgresql.client.Client;
 import io.r2dbc.postgresql.client.TransactionStatus;
@@ -107,6 +108,20 @@ final class PostgresqlConnectionErrorsIntegrationTests extends AbstractIntegrati
         connection.createStatement("SELECT 42").execute().flatMap(r -> r.map(row -> row.get(0, Integer.class))).as(StepVerifier::create).expectNext(42).verifyComplete();
 
         connection.close().as(StepVerifier::create).verifyComplete();
+    }
+
+    @Test
+    void terminatedBackendShouldReportConnectionError() {
+
+        PostgresqlConnection victim = getConnectionFactory().create().block();
+
+        Integer pid = victim.createStatement("SELECT pg_backend_pid()").execute().flatMap(r -> r.map(row -> row.get(0, Integer.class))).blockLast();
+
+        this.connection.createStatement("SELECT pg_terminate_backend($1)").bind(0, pid).execute().flatMap(r -> r.map(row -> row.get(0, Boolean.class))).as(StepVerifier::create).expectNext(true).verifyComplete();
+
+        victim.createStatement("SELECT 1").execute().flatMap(r -> r.map(row -> row.get(0))).as(StepVerifier::create).expectErrorMatches(PostgresqlException::isConnectionError).verify(Duration.ofSeconds(5));
+
+        victim.close().onErrorComplete().block(Duration.ofSeconds(5));
     }
 
 }

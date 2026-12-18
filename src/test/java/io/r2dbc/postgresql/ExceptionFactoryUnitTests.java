@@ -16,6 +16,8 @@
 
 package io.r2dbc.postgresql;
 
+import io.r2dbc.postgresql.api.ErrorDetails;
+import io.r2dbc.postgresql.api.PostgresqlException;
 import io.r2dbc.postgresql.message.backend.AuthenticationGSS;
 import io.r2dbc.postgresql.message.backend.BackendMessage;
 import io.r2dbc.postgresql.message.backend.ErrorResponse;
@@ -29,6 +31,7 @@ import reactor.core.publisher.SynchronousSink;
 import java.util.Arrays;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.mock;
@@ -89,6 +92,15 @@ final class ExceptionFactoryUnitTests {
 
         verify(sink, times(1)).error(isA(R2dbcNonTransientResourceException.class));
         verify(sink, times(0)).next(eq(message));
+    }
+
+    @Test
+    void isCreatingConnectionErrors() {
+
+        assertThat(PostgresqlException.isConnectionError(ExceptionFactory.INSTANCE.createException(ErrorDetails.fromCodeAndMessage("08006", "connection failure")))).isTrue();
+        assertThat(PostgresqlException.isConnectionError(ExceptionFactory.INSTANCE.createException(ErrorDetails.fromCodeAndMessage("57P01", "terminating connection due to administrator command")))).isTrue();
+        assertThat(PostgresqlException.isConnectionError(ExceptionFactory.INSTANCE.createException(ErrorDetails.fromCodeAndMessage("08P01", "protocol violation")))).isFalse();
+        assertThat(PostgresqlException.isConnectionError(ExceptionFactory.INSTANCE.createException(ErrorDetails.fromCodeAndMessage("42601", "syntax error")))).isFalse();
     }
 
     @Test

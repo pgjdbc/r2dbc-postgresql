@@ -194,6 +194,20 @@ For example an application can create two connection pools. One data source is f
 r2dbc:postgresql:failover://user:foo@host1:5433,host2:5432,host3?targetServerType=primary
 ```
 
+### Retrying on Connection Errors
+
+`PostgresqlException.isConnectionError(Throwable)` determines whether an exception indicates that the connection to the server could not be established or was lost or terminated (SQL state class `08`
+except `08P01`, and `57P01`, `57P02`, `57P03`). It can be used to retry operations on a new connection:
+
+```java
+Mono.usingWhen(connectionFactory.create(),
+        connection -> Mono.from(connection.createStatement("SELECT 1").execute()).flatMapMany(result -> result.map(row -> row.get(0))).collectList(),
+        Connection::close)
+    .retryWhen(Retry.backoff(3, Duration.ofSeconds(1)).filter(PostgresqlException::isConnectionError));
+```
+
+Retry only idempotent operations: a connection error that occurs during commit (e.g. `08007`) leaves the outcome of the transaction unknown.
+
 ## Cursors
 
 R2DBC Postgres supports both, the [simple](https://www.postgresql.org/docs/current/protocol-flow.html#id-1.10.5.7.4)
