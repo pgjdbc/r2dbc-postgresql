@@ -73,11 +73,23 @@ public class PostgresTypes {
      * @return a mono emitting the {@link PostgresType} if found or {@link Mono#empty()}  if not found
      */
     public Mono<PostgresType> lookupType(String typeName) {
+        validateName(typeName);
+
+        return this.connection.createStatement(String.format(SELECT_PG_TYPE, "=", "'" + typeName + "'", "LIMIT 1")).execute()
+            .flatMap(it -> it.map(PostgresTypes::createType)).singleOrEmpty();
+    }
+
+    static void validateName(String typeName) {
         if (!TYPENAME.matcher(Assert.requireNonNull(typeName, "typeName must not be null")).matches()) {
             throw new IllegalArgumentException(String.format("Invalid typename %s", typeName));
         }
+    }
 
-        return this.connection.createStatement(String.format(SELECT_PG_TYPE, "=", "'" + typeName + "'", "LIMIT 1")).execute()
+    Mono<PostgresType> lookupEnum(String schema, String name) {
+        return this.connection.createStatement("SELECT t.oid, t.typname, t.typcategory, t.typarray FROM pg_catalog.pg_type t " +
+                "JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace " +
+                "WHERE n.nspname::text = $1 AND t.typname::text = $2 AND t.typtype = 'e'")
+            .bind(0, schema).bind(1, name).execute()
             .flatMap(it -> it.map(PostgresTypes::createType)).singleOrEmpty();
     }
 
@@ -88,9 +100,7 @@ public class PostgresTypes {
 
         typeNames.forEach(typeName -> {
 
-            if (!TYPENAME.matcher(Assert.requireNonNull(typeName, "typeName must not be null")).matches()) {
-                throw new IllegalArgumentException(String.format("Invalid typename %s", typeName));
-            }
+            validateName(typeName);
 
             hasType.set(true);
             joiner.add("'" + typeName + "'");

@@ -64,6 +64,27 @@ final class EnumCodecUnitTests {
     }
 
     @Test
+    void shouldDistinguishSchemasAndRejectDuplicateMappings() {
+        EnumCodec.Builder builder = EnumCodec.builder().withEnum("orders", "status", MyEnum.class);
+        assertThatIllegalArgumentException().isThrownBy(() -> builder.withEnum("orders", "status", MyOtherEnum.class));
+        assertThatIllegalArgumentException().isThrownBy(() -> builder.withEnum("payments", "status", MyEnum.class));
+        assertThatIllegalArgumentException().isThrownBy(() -> builder.withEnum("other", MyEnum.class));
+        builder.withEnum("payments", "status", MyOtherEnum.class).build();
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void shouldValidateQualifiedRegistration() {
+        EnumCodec.Builder builder = EnumCodec.builder();
+        for (String invalid : new String[]{null, "", "a.b", "a b", "a'", "\"A\""}) {
+            assertThatIllegalArgumentException().isThrownBy(() -> builder.withEnum(invalid, "status", MyEnum.class));
+            assertThatIllegalArgumentException().isThrownBy(() -> builder.withEnum("orders", invalid, MyEnum.class));
+        }
+        assertThatIllegalArgumentException().isThrownBy(() -> builder.withEnum("orders", "status", null));
+        assertThatIllegalArgumentException().isThrownBy(() -> builder.withEnum("orders", "status", (Class) String.class));
+    }
+
+    @Test
     void canDecode() {
         EnumCodec<EnumCodecUnitTests.MyEnum> codec =
             new EnumCodec<>(TestByteBufAllocator.TEST, MyEnum.class, 1);

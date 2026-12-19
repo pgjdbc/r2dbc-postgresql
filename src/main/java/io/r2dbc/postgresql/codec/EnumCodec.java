@@ -24,15 +24,18 @@ import io.r2dbc.postgresql.message.Format;
 import io.r2dbc.postgresql.util.Assert;
 import io.r2dbc.postgresql.util.ByteBufUtils;
 import org.jspecify.annotations.Nullable;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.Logger;
 import reactor.util.Loggers;
+import reactor.util.function.Tuples;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static io.r2dbc.postgresql.client.EncodedParameter.NULL_VALUE;
 import static io.r2dbc.postgresql.message.Format.FORMAT_TEXT;
@@ -160,7 +163,7 @@ public class EnumCodec<T extends Enum<T>> implements Codec<T>, CodecMetadata {
      */
     public static final class Builder {
 
-        private final Map<String, Class<? extends Enum<?>>> mapping = new LinkedHashMap<>();
+        private final List<Mapping> mappings = new ArrayList<>();
 
         private RegistrationPriority registrationPriority = RegistrationPriority.LAST;
 
@@ -172,19 +175,41 @@ public class EnumCodec<T extends Enum<T>> implements Codec<T>, CodecMetadata {
          * @return this {@link Builder}
          */
         public Builder withEnum(String name, Class<? extends Enum<?>> enumClass) {
+            return addMapping(null, name, enumClass);
+        }
+
+        /**
+         * Map an enum in the specified schema, independently of the connection search path.
+         * Supply case-sensitive catalog names matching {@code [a-zA-Z0-9_]+}, without SQL identifier quoting.
+         *
+         * @param schema    schema containing the enum
+         * @param name      name of the Postgres enum type
+         * @param enumClass the corresponding Java type
+         * @return this {@link Builder}
+         * @since 1.2
+         */
+        public Builder withEnum(String schema, String name, Class<? extends Enum<?>> enumClass) {
+            PostgresTypes.validateName(schema);
+            PostgresTypes.validateName(name);
+            return addMapping(schema, name, enumClass);
+        }
+
+        private Builder addMapping(@Nullable String schema, String name, Class<? extends Enum<?>> enumClass) {
             Assert.requireNotEmpty(name, "Postgres type name must not be null");
             Assert.requireNonNull(enumClass, "Enum class must not be null");
             Assert.isTrue(enumClass.isEnum(), String.format("Enum class %s must be an enum type", enumClass.getName()));
 
-            if (this.mapping.containsKey(name)) {
-                throw new IllegalArgumentException(String.format("Builder contains already a mapping for Postgres type %s", name));
+            Mapping mapping = new Mapping(schema, name, enumClass);
+            for (Mapping existing : this.mappings) {
+                if (Objects.equals(existing.schema, schema) && existing.name.equals(name)) {
+                    throw new IllegalArgumentException("Builder contains already a mapping for Postgres type " + mapping);
+                }
+                if (existing.enumClass.equals(enumClass)) {
+                    throw new IllegalArgumentException("Builder contains already a mapping for Java type " + enumClass.getName());
+                }
             }
 
-            if (this.mapping.containsValue(enumClass)) {
-                throw new IllegalArgumentException(String.format("Builder contains already a mapping for Java type %s", enumClass.getName()));
-            }
-
-            this.mapping.put(name, enumClass);
+            this.mappings.add(mapping);
             return this;
         }
 
@@ -210,27 +235,41 @@ public class EnumCodec<T extends Enum<T>> implements Codec<T>, CodecMetadata {
         @SuppressWarnings({"unchecked", "rawtypes"})
         public CodecRegistrar build() {
 
-            Map<String, Class<? extends Enum<?>>> mapping = new LinkedHashMap<>(this.mapping);
+            Map<String, Mapping> unqualified = new LinkedHashMap<>();
+            List<Mapping> qualified = new ArrayList<>();
+            for (Mapping mapping : this.mappings) {
+                if (mapping.schema == null) {
+                    unqualified.put(mapping.name, mapping);
+                } else {
+                    qualified.add(mapping);
+                }
+            }
 
-            if (mapping.isEmpty()) {
+            if (unqualified.isEmpty() && qualified.isEmpty()) {
                 return (connection, allocator, registry) -> Mono.empty();
             }
 
             return (connection, allocator, registry) -> {
+                PostgresTypes types = PostgresTypes.from(connection);
+                List<Mapping> missing = new ArrayList<>(unqualified.values());
+                missing.addAll(qualified);
 
-                List<String> missing = new ArrayList<>(mapping.keySet());
-                return PostgresTypes.from(connection).lookupTypes(mapping.keySet())
-                    .filter(PostgresTypes.PostgresType::isEnum)
-                    .doOnNext(it -> {
-
-                        Class<? extends Enum<?>> enumClass = mapping.get(it.getName());
-                        if (enumClass == null) {
-                            logger.warn("Cannot find Java type for enum type '{}' with oid {}. Known types are: {}", it.getName(), it.getOid(), mapping);
-                            return;
+                return Flux.fromIterable(qualified)
+                    .concatMap(mapping -> types.lookupEnum(mapping.schema, mapping.name).map(type -> {
+                        if (unqualified.containsKey(mapping.name)) {
+                            throw new IllegalArgumentException("Both qualified and unqualified registrations match " + mapping + " with oid " + type.getOid());
                         }
+                        return Tuples.of(mapping, type);
+                    }))
+                    .concatWith(types.lookupTypes(unqualified.keySet()).filter(PostgresTypes.PostgresType::isEnum)
+                        .map(type -> Tuples.of(unqualified.get(type.getName()), type)))
+                    .doOnNext(match -> {
+                        Mapping mapping = match.getT1();
+                        PostgresTypes.PostgresType it = match.getT2();
+                        Class<? extends Enum<?>> enumClass = mapping.enumClass;
 
-                        missing.remove(it.getName());
-                        logger.debug("Registering codec for type '{}' with oid {} using Java enum type '{}'", it.getName(), it.getOid(), enumClass.getName());
+                        missing.remove(mapping);
+                        logger.debug("Registering codec for type '{}' with oid {} using Java enum type '{}'", mapping, it.getOid(), enumClass.getName());
 
                         if (this.registrationPriority == RegistrationPriority.LAST) {
 
@@ -254,6 +293,27 @@ public class EnumCodec<T extends Enum<T>> implements Codec<T>, CodecMetadata {
                         }
                     }).then();
             };
+        }
+
+        private static final class Mapping {
+
+            final @Nullable String schema;
+
+            final String name;
+
+            final Class<? extends Enum<?>> enumClass;
+
+            Mapping(@Nullable String schema, String name, Class<? extends Enum<?>> enumClass) {
+                this.schema = schema;
+                this.name = name;
+                this.enumClass = enumClass;
+            }
+
+            @Override
+            public String toString() {
+                return this.schema == null ? this.name : this.schema + "." + this.name;
+            }
+
         }
 
         /**
